@@ -1,0 +1,10 @@
+model,Average rank
+DINOv2-ViT-S/14,2.0
+ViT-B/16,2.25
+ViT-S/16,2.5
+Swin-Tiny,3.5
+ConvNeXt-Tiny,5.25
+ResNet-50,6.25
+DenseNet-121,7.5
+BiomedCLIP,7.75
+EfficientNet-B0,8.0

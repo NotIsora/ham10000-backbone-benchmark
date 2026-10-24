@@ -1,0 +1,10 @@
+Model,Pretraining,Params (M),Inference img/s (bs256),Test Macro-F1 @100% (%),"Train time @100% (s, 2 concurrent)"
+ResNet-50,ImageNet-1k (CE),23.5,5441,69.29,305.0
+DenseNet-121,ImageNet-1k,7.0,4342,69.37,404.0
+EfficientNet-B0,ImageNet-1k,4.0,6791,68.2,281.0
+ConvNeXt-Tiny,ImageNet-22k -> 1k,27.8,4478,69.82,330.0
+Swin-Tiny,ImageNet-22k -> 1k,27.5,3203,73.32,347.0
+ViT-S/16,ImageNet-21k -> 1k,21.7,9431,73.65,184.0
+DINOv2-ViT-S/14,LVD-142M Self-Supervised,21.6,6395,72.53,241.0
+BiomedCLIP,PubMed Contrastive V-L,86.2,3903,67.21,347.0
+ViT-B/16,ImageNet-21k -> 1k,85.8,3909,72.52,347.0

@@ -18,6 +18,6 @@ Images and metadata are not redistributed. Download the HAM10000 (ViDIR) collect
 ## Reproduce the paper's numbers
 ```
 pip install numpy pandas matplotlib scipy
-python make_tables.py --meta path/to/metadata.csv
+python make_tables.py
 ```
-This writes `numbers.tex`, `tables/` and `figs/`. Re-running the benchmark itself requires the notebook and a GPU.
+This writes `numbers.tex`, `tables/` and `figs/`. Image and lesion IDs come from `splits_seed42.csv`, so the ISIC download is not needed for this step. Significance tests use a paired lesion-cluster bootstrap computed from `results/test_predictions/`; `results/bootstrap_*.csv` are the notebook's image-level bootstrap and are not used for the paper. Re-running the benchmark itself requires the notebook and a GPU.

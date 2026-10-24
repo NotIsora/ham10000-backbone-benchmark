@@ -1,6 +1,6 @@
 """Generate LaTeX tables, number macros and the scaling figure for the paper from one results dir.
 
-Usage:  py make_tables.py --results ../v3/benchmark_outputs_v3     (old: --results ../v2)
+Usage:  python make_tables.py [--results results] [--meta splits_seed42.csv]
 """
 import argparse
 import math
@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
 
 # Mirrors MODEL_SPECS in the notebook (order = table order).
 MODELS = {
@@ -27,6 +26,8 @@ MODELS = {
 FRACS = [10, 25, 50, 100]
 SEEDS = 4
 CLASSES = ['akiec', 'bcc', 'bkl', 'df', 'mel', 'nv', 'vasc']
+N_BOOT = 10_000
+ALPHA = 0.05 / (len(MODELS) - 1)  # Bonferroni over the comparisons with the best model
 
 
 def lr_tex(lr: float) -> str:
@@ -42,7 +43,8 @@ def bold_best(cells: dict, means: dict, higher_better: bool = True) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--results', default=str(HERE / 'results'))
-    ap.add_argument('--meta', required=True, help='ISIC metadata.csv, for image/lesion counts')
+    ap.add_argument('--meta', default=str(HERE / 'splits_seed42.csv'),
+                    help='isic_id -> lesion_id for every image, for image/lesion counts and the lesion-level bootstrap')
     args = ap.parse_args()
     res = Path(args.results)
     (HERE / 'tables').mkdir(exist_ok=True)
@@ -50,8 +52,8 @@ def main():
 
     raw = pd.read_csv(res / 'stage2_raw_benchmark_runs.csv')
     raw['pct'] = (raw['label_fraction'] * 100).round().astype(int)
-    boot = pd.read_csv(res / 'bootstrap_ci_vs_best.csv')
-    boot['pct'] = boot['Label Fraction'].str.rstrip('%').astype(int)
+    meta = pd.read_csv(args.meta)
+    sm, boot, sm_boot = lesion_bootstrap(res / 'test_predictions', meta.set_index('isic_id')['lesion_id'])
     s1_raw = pd.read_csv(res / 'stage1_lr_tuning_results.csv')
     # v3 tunes each LR over several seeds and selects on the seed mean; v2 has one seed (mean = itself).
     s1 = s1_raw.groupby(['model', 'lr'], as_index=False)['val_macro_f1'].mean()
@@ -111,7 +113,6 @@ def main():
 
     # --- Bootstrap vs best: seed-mean (primary, v3+) and seed-ensemble ---------
     # Macros: <pre>:p:m (F1), <pre>ci:p:m, <pre>best:p, <pre>p:p:m, <pre>nns:p (# not significantly worse).
-    # 'Significant' (v3+) is Bonferroni-corrected; v2 files lack it, so fall back to p < 0.05.
     def boot_block(df, pre):
         cells = {}
         for p in FRACS:
@@ -127,29 +128,24 @@ def main():
                     cells[(p, m)] = f'\\textbf{{{f1:.2f}}}'
                     continue
                 pv = float(r['p (best not better)'])
-                sig = bool(r['Significant']) if 'Significant' in r else pv < 0.05
-                V[f'{pre}p:{p}:{m}'] = f'{pv:.3f}'
+                sig = bool(r['Significant'])
+                V[f'{pre}p:{p}:{m}'] = p_tex(pv)
                 V[f'{pre}sig:{p}:{m}'] = 'yes' if sig else 'no'
                 n_ns += not sig
                 cells[(p, m)] = f'{f1:.2f}' + ('$^{*}$' if sig else '')
             V[f'{pre}nns:{p}'] = str(n_ns)
         return cells
 
-    boot = boot.rename(columns={'Ensemble Test Macro-F1 (%)': 'F1', 'Test Macro-F1 (%)': 'F1'})
     cells = boot_block(boot, 'ens')
     for p in FRACS:
         for m in MODELS:
             V[f'gain:{p}:{m}'] = f'{float(V[f"ens:{p}:{m}"]) - ms("test_macro_f1", p, m)[0]:.1f}'
-    # Main table: mean +- std, starred when the primary (seed-mean, v3+) bootstrap finds it significantly worse.
-    sm_path = res / 'bootstrap_seedmean_vs_best.csv'
-    if sm_path.exists():
-        sm = pd.read_csv(sm_path).rename(columns={'Test Macro-F1 (%)': 'F1'})
-        sm['pct'] = sm['Label Fraction'].str.rstrip('%').astype(int)
-        boot_block(sm, 'sm')
-        for p in FRACS:
-            for m in MODELS:
-                if V.get(f'smsig:{p}:{m}') == 'yes':
-                    cols[p][m] += '$^{*}$'
+    # Main table: mean +- std, starred when the primary (seed-mean) bootstrap finds it significantly worse.
+    boot_block(sm, 'sm')
+    for p in FRACS:
+        for m in MODELS:
+            if V.get(f'smsig:{p}:{m}') == 'yes':
+                cols[p][m] += '$^{*}$'
     rows = [f'{m} & ' + ' & '.join(cols[p][m] for p in FRACS) + r' \\' for m in MODELS]
     (HERE / 'tables' / 'main_f1.tex').write_text('\n'.join([
         r'\begin{tabular}{@{}lcccc@{}}', r'\toprule',
@@ -228,19 +224,19 @@ def main():
     # --- Dataset / protocol numbers ------------------------------------------
     # Test/val labels come from the saved posteriors (identical across runs). Every metadata row
     # maps to a class, so the notebook's split covers all of it and train is the remainder.
-    meta = pd.read_csv(args.meta)
     pred = np.load(next((res / 'test_predictions').glob('pred_*_frac100_seed*.npz')))
     y_test, n_val = pred['y_true'], len(pred['val_true'])
     V.update({'nImages': f'{len(meta):,}', 'nLesions': f'{meta["lesion_id"].nunique():,}',
               'nTest': f'{len(y_test):,}', 'nVal': f'{n_val:,}',
               'nTrain': f'{len(meta) - n_val - len(y_test):,}',
               'nRuns': str(len(raw)), 'nStageOne': str(len(s1_raw)),
-              'nModels': str(len(MODELS))})
-    if 'ViT-B/16' in MODELS:
-        for p in FRACS:
-            d, pv = paired_seedmean(res / 'test_predictions', p, 'ViT-B/16', 'BiomedCLIP')
-            V[f'ctrl:diff:{p}'] = f'{d:.1f}'
-            V[f'ctrl:p:{p}'] = f'{pv:.3f}' if pv >= 0.001 else '<0.001'
+              'nModels': str(len(MODELS)), 'nBoot': f'{N_BOOT:,}',
+              'nTestLesions': f'{meta.set_index("isic_id").loc[pred["isic_ids"].astype(str), "lesion_id"].nunique():,}'})
+    for p in FRACS:
+        pt = sm[sm['pct'] == p].set_index('Model')['F1']
+        b = sm_boot[p]
+        V[f'ctrl:diff:{p}'] = f'{pt["ViT-B/16"] - pt["BiomedCLIP"]:.1f}'
+        V[f'ctrl:p:{p}'] = p_tex(float(np.mean(b['ViT-B/16'] - b['BiomedCLIP'] <= 0)))
     for c, n in zip(CLASSES, np.bincount(y_test, minlength=len(CLASSES))):
         V[f'testcls:{c}'] = f'{n:,}'
     for p in FRACS:
@@ -256,27 +252,51 @@ def main():
     print(f'OK: {len(V)} macros, 4 tables, 1 figure from {res}')
 
 
-def macro_f1(y: np.ndarray, pred: np.ndarray, k: int = len(CLASSES)) -> float:
-    cm = np.bincount(y * k + pred, minlength=k * k).reshape(k, k)
-    tp, denom = np.diag(cm), cm.sum(0) + cm.sum(1)
-    return float(np.mean(np.where(denom > 0, 2 * tp / np.maximum(denom, 1), 0.0)))
+def p_tex(pv: float) -> str:
+    """Relation + value for '$p\\V{...}$', e.g. '{=}0.0123' or '{<}0.0001' (resolution 1/N_BOOT)."""
+    return f'{{<}}{1 / N_BOOT:.4f}' if pv == 0 else f'{{=}}{pv:.4f}'
 
 
-def paired_seedmean(pred_dir: Path, pct: int, a: str, b: str, n_boot: int = 1000) -> tuple:
-    """Seed-mean Macro-F1 difference a - b (points) and one-sided paired bootstrap p that a is not better.
-    Same scheme as notebook Step 9 (seed-averaged single models, shared resamples, rng 0)."""
-    preds = {}
-    for m in (a, b):
-        files = sorted(pred_dir.glob(f'pred_{m.replace("/", "-")}_split*_frac{pct}_seed*.npz'))
-        assert len(files) == SEEDS, f'{m} @ {pct}%: {len(files)} prediction files'
-        runs = [np.load(f) for f in files]
-        y = runs[0]['y_true']
-        preds[m] = [r['y_prob'].argmax(1) for r in runs]
-    score = lambda m, i: np.mean([macro_f1(y[i], p[i]) for p in preds[m]])
-    full = np.arange(len(y))
-    idx = np.random.default_rng(0).integers(0, len(y), size=(n_boot, len(y)))
-    diffs = np.array([score(a, i) - score(b, i) for i in idx])
-    return (score(a, full) - score(b, full)) * 100, float(np.mean(diffs <= 0))
+def weighted_macro_f1(w: np.ndarray, y: np.ndarray, pred: np.ndarray, k: int = len(CLASSES)) -> np.ndarray:
+    """Macro-F1 for each row of image weights w [B, n] (weight = times the image is drawn); zero_division=0."""
+    yt, yp = np.eye(k, dtype=w.dtype)[y], np.eye(k, dtype=w.dtype)[pred]
+    tp, denom = 2 * (w @ (yt * yp)), w @ yt + w @ yp
+    return np.where(denom > 0, tp / np.maximum(denom, 1), 0.0).mean(1)
+
+
+def lesion_bootstrap(pred_dir: Path, lesion_of: pd.Series, n_boot: int = N_BOOT):
+    """Paired lesion-cluster bootstrap of test Macro-F1 vs the best model, per fraction.
+
+    Images of one lesion are near-duplicates, so lesions (not images) are drawn with replacement: each
+    resample is a multinomial count per lesion, applied as a weight to all of its images. Resamples are shared
+    by all models (paired). PRIMARY: each seed's predictions scored, then averaged over seeds. SECONDARY: the
+    seed ensemble (mean posterior). Returns (seed-mean rows, ensemble rows, {pct: {model: seed-mean boot}})."""
+    sm_rows, ens_rows, sm_boot = [], [], {}
+    for p in FRACS:
+        runs = {}
+        for m in MODELS:
+            files = sorted(pred_dir.glob(f'pred_{m.replace("/", "-")}_split*_frac{p}_seed*.npz'))
+            assert len(files) == SEEDS, f'{m} @ {p}%: {len(files)} prediction files'
+            runs[m] = [np.load(f) for f in files]
+        ref = runs[next(iter(MODELS))][0]
+        y, ids = ref['y_true'], ref['isic_ids'].astype(str)
+        assert all((r['isic_ids'].astype(str) == ids).all() and (r['y_true'] == y).all()
+                   for rs in runs.values() for r in rs), f'test sets differ at {p}%'
+        codes, uniq = pd.factorize(lesion_of.loc[ids])
+        draws = np.random.default_rng(0).multinomial(len(uniq), np.full(len(uniq), 1 / len(uniq)), size=n_boot)
+        w = np.vstack([np.ones(len(y)), draws[:, codes]]).astype(np.float32)  # row 0 = original test set
+        for rows, pred_sets in ((sm_rows, {m: [r['y_prob'].argmax(1) for r in rs] for m, rs in runs.items()}),
+                                (ens_rows, {m: [np.mean([r['y_prob'] for r in rs], 0).argmax(1)] for m, rs in runs.items()})):
+            scores = {m: np.mean([weighted_macro_f1(w, y, pr) for pr in ps], 0) for m, ps in pred_sets.items()}
+            best = max(MODELS, key=lambda m: scores[m][0])
+            for m in MODELS:
+                pv = np.nan if m == best else float(np.mean(scores[best][1:] - scores[m][1:] <= 0))
+                lo, hi = np.percentile(scores[m][1:], [2.5, 97.5]) * 100
+                rows.append({'pct': p, 'Model': m, 'F1': round(scores[m][0] * 100, 2), '95% CI (%)': f'[{lo:.2f}, {hi:.2f}]',
+                             'Best?': 'BEST' if m == best else '', 'p (best not better)': pv, 'Significant': pv < ALPHA})
+            if rows is sm_rows:
+                sm_boot[p] = {m: s[1:] for m, s in scores.items()}
+    return pd.DataFrame(sm_rows), pd.DataFrame(ens_rows), sm_boot
 
 
 def plot_scaling(agg, out: Path):
